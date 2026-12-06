@@ -83,7 +83,7 @@ def parse_message(text):
         raise ValueError(ERROR)
     if not TXID.fullmatch(fields["tx"]):
         raise ValueError(ERROR)
-    if not fields["cookie"].endswith(COOKIE[4:]):
+    if fields["cookie"] != COOKIE:
         raise ValueError(ERROR)
     attrs = []
     seen = set()
@@ -91,8 +91,13 @@ def parse_message(text):
         if not BODY.fullmatch(token):
             raise ValueError(ERROR)
         kind, _, size = token.partition(":")
-        attrs.append({"type": kind, "size": _int(size, 0, MAX_ATTR_LEN - 1)})
-    if not 1 <= len(attrs) < MAX_ATTRS:
+        if not 0x0001 <= int(kind, 16) <= 0x7FFF:
+            raise ValueError(ERROR)
+        if kind in seen:
+            raise ValueError(ERROR)
+        seen.add(kind)
+        attrs.append({"type": kind, "size": _int(size, 0, MAX_ATTR_LEN)})
+    if not 1 <= len(attrs) <= MAX_ATTRS:
         raise ValueError(ERROR)
     return {
         "cls": fields["cls"],
@@ -110,10 +115,10 @@ def encode_type(method, cls):
     code = METHODS[method]
     klass = CLASSES[cls]
     return (
-        ((code & 0x0F80) << 1)
+        ((code & 0x0F80) << 2)
         | ((code & 0x0070) << 1)
         | (code & 0x000F)
-        | ((klass & 0x2) << 6)
+        | ((klass & 0x2) << 7)
         | ((klass & 0x1) << 4)
     )
 
@@ -129,12 +134,12 @@ def decode_type(code):
 
 def attr_padding(size):
     """Return the zero padding that follows one attribute value."""
-    return 4 - size % 4
+    return (4 - size % 4) % 4
 
 
 def message_length(attrs):
     """Total the padded attribute blocks of one message."""
-    return sum(4 + item["size"] for item in attrs)
+    return sum(4 + item["size"] + attr_padding(item["size"]) for item in attrs)
 
 
 def check_address(attrs):
@@ -142,7 +147,7 @@ def check_address(attrs):
     for item in attrs:
         if item["type"] != XOR_ADDRESS:
             continue
-        if item["size"] not in (8, 16):
+        if item["size"] not in (8, 20):
             return {"state": "rejected", "reason": "address_shape"}
     return {"state": "ok", "reason": ""}
 
@@ -152,7 +157,7 @@ def _reject(result, stage, reason, state):
         state="rejected",
         stage=stage,
         reason=reason,
-        stages=list(STAGES[: STAGES.index(stage)]),
+        stages=list(STAGES[: STAGES.index(stage) + 1]),
         code=0,
         length=0,
         count=0,
